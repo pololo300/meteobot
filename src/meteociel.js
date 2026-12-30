@@ -355,258 +355,153 @@ export async function generateMap({
   });
 }
 
-/**
- * Munta un GIF a partir d'una sèrie d'imatges de Meteociel:
- *   1. makegifanim.php crea el GIF.
- *   2. image_envoi.php retorna la URL final.
- *   3. Descarreguem el GIF.
- *
- * `speed` controla la velocitat del GIF: 5 = 0,2 s per fotograma, 10 = 0,1 s.
- */
-async function buildGif({ frameUrl, frames, speed }) {
-  const makeBody = new URLSearchParams({
-    debut: '0',
-    fin: String(frames - 1),
-    freq: '1',
-    vitesse: String(speed),
-    pause: '1000',
-    url: frameUrl,
-    mode: 'create',
-    envoyer: 'Envoyer',
-  });
+/** Executa `task` per a cada element amb un màxim de `limit` alhora. */
+async function mapLimit(items, limit, task) {
+  const results = new Array(items.length);
+  let next = 0;
 
-  const makeRes = await fetchOk('https://images.meteociel.fr/makegifanim.php', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-      Referer: `https://images.meteociel.fr/makegifanim.php?url=${encodeURIComponent(frameUrl)}`,
-    },
-    body: makeBody,
-    timeoutMs: 60_000,
-  });
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (next < items.length) {
+        const index = next++;
+        results[index] = await task(items[index]);
+      }
+    }),
+  );
 
-  const makeHtml = await makeRes.text();
-  const animUrl = makeHtml.match(/animurl=([^'"&]+)/)?.[1];
-
-  if (!animUrl) {
-    throw new Error("Meteociel no ha generat el GIF de l'animació");
-  }
-
-  const sendParams = new URLSearchParams({
-    dmode: '1',
-    source: 'anim',
-    animurl: animUrl,
-  });
-  const sendUrl = `https://images.meteociel.fr/image_envoi.php?${sendParams}`;
-  const sendRes = await fetchOk(sendUrl, {
-    headers: { Referer: 'https://images.meteociel.fr/makegifanim.php' },
-    timeoutMs: 60_000,
-  });
-
-  const sendHtml = await sendRes.text();
-  const gifUrl = sendHtml.match(
-    /https?:\/\/images\.meteociel\.fr\/im\/[^'"<\s]+\.gif/,
-  )?.[0];
-
-  if (!gifUrl) {
-    throw new Error("Meteociel no ha retornat la URL del GIF");
-  }
-
-  const gifRes = await fetchOk(gifUrl, {
-    headers: {
-      Referer: sendUrl,
-      Accept: 'image/gif,image/*;q=0.8',
-    },
-    timeoutMs: 60_000,
-  });
-
-  const buffer = Buffer.from(await gifRes.arrayBuffer());
-  const isGif =
-    buffer.length > 1000 && buffer.toString('ascii', 0, 3) === 'GIF';
-
-  if (!isGif) {
-    throw new Error('La resposta de Meteociel no és un GIF');
-  }
-
-  return { buffer, gifUrl };
+  return results;
 }
 
-async function generateAromeAnimation({
-  mode,
-  startHour,
-  endHour,
-  width = 768,
-  height = 768,
-  zoom = 0,
-  x = 384,
-  y = 384,
-  city = 5000,
-  citySize = 8,
-  layer = '000',
-  speed = 5,
-}) {
+/** Descarrega un fotograma PNG. Retorna null si `optional` i no existeix. */
+async function fetchFrame(url, { referer, optional = false }) {
   let lastError;
 
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if (attempt > 0) await sleep(250 * attempt);
+
     try {
-      const body = aromeAnimationBody({
-        mode,
-        startHour,
-        endHour,
-        width,
-        height,
-        zoom,
-        x,
-        y,
-        city,
-        citySize,
-        layer,
-      });
-
-      const res = await fetchOk(`${AROME_TILES_URL}/createanim.php`, {
-        method: 'POST',
+      const res = await fetch(url, {
         headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          Referer: `https://www.meteociel.fr/modeles/aromezoom.php?mode=${mode}`,
-          Origin: 'https://www.meteociel.fr',
+          'User-Agent': USER_AGENT,
+          Referer: referer,
+          Accept: 'image/png,image/*;q=0.8',
         },
-        body,
-        timeoutMs: 45_000,
+        signal: AbortSignal.timeout(20_000),
       });
 
-      const html = await res.text();
-      const rangeMatch = html.match(/temp\/temp\/(\d+)\/\[0:(\d+):1\]\.png/);
-      const directUrlMatch = html.match(/makegifanim\.php\?url=([^'"]+)/);
+      if (optional && res.status === 404) return null;
+      if (!res.ok) throw new Error(`HTTP ${res.status} en ${url}`);
 
-      let frameUrl = directUrlMatch?.[1] ?? null;
-      if (frameUrl) {
-        try {
-          frameUrl = decodeURIComponent(frameUrl);
-        } catch {
-          // Si ja venia sense codificar, la deixem tal qual.
-        }
+      const buffer = Buffer.from(await res.arrayBuffer());
+      if (buffer.length > 1000 && buffer.toString('latin1', 1, 4) === 'PNG') {
+        return buffer;
       }
-
-      if (!frameUrl && rangeMatch) {
-        frameUrl = `http://modeles7.meteociel.fr/temp/temp/${rangeMatch[1]}/[0:${rangeMatch[2]}:1].png`;
-      }
-
-      if (!frameUrl || !rangeMatch) {
-        throw new Error("Meteociel no ha retornat els fotogrames de l'animació");
-      }
-
-      const frames = Number(rangeMatch[2]) + 1;
-      const gif = await buildGif({ frameUrl, frames, speed });
-
-      return {
-        ...gif,
-        frames,
-        frameUrl,
-        speed,
-        startHour,
-        endHour,
-      };
+      throw new Error(`La resposta no és un PNG: ${url}`);
     } catch (err) {
       lastError = err;
-      if (attempt === 0) {
-        await sleep(1200);
-      }
     }
   }
 
-  throw lastError ?? new Error("No he pogut generar l'animació de Meteociel");
+  throw lastError;
 }
 
-async function generateEcmwfAnimation({
-  mode,
-  startHour,
-  endHour,
-  step = 3,
-  runKey,
-  speed = 5,
-}) {
+/** Demana a Meteociel un tram d'hores i retorna les URL dels fotogrames. */
+async function requestAromeFrames(options) {
+  const res = await fetchOk(`${AROME_TILES_URL}/createanim.php`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Referer: `https://www.meteociel.fr/modeles/aromezoom.php?mode=${options.mode}`,
+      Origin: 'https://www.meteociel.fr',
+    },
+    body: aromeAnimationBody(options),
+    timeoutMs: 45_000,
+  });
+
+  const match = (await res.text()).match(/temp\/temp\/(\d+)\/\[0:(\d+):1\]\.png/);
+  if (!match) {
+    throw new Error("Meteociel no ha retornat els fotogrames de l'animació");
+  }
+
+  const [, dir, last] = match;
+  return Array.from(
+    { length: Number(last) + 1 },
+    (_, i) => `https://modeles7.meteociel.fr/temp/temp/${dir}/${i}.png`,
+  );
+}
+
+// Meteociel dibuixa els fotogrames d'una petició en sèrie. Repartir les hores
+// en uns quants trams simultanis redueix molt l'espera.
+const AROME_PARTS = 4;
+
+async function generateAromeFrames({ startHour, endHour, ...options }) {
+  const total = endHour - startHour + 1;
+  const size = Math.ceil(total / AROME_PARTS);
+  const parts = [];
+  for (let start = startHour; start <= endHour; start += size) {
+    parts.push({ start, end: Math.min(endHour, start + size - 1) });
+  }
+
+  let lastError;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) await sleep(1200);
+
+    try {
+      const urls = (
+        await Promise.all(
+          parts.map(({ start, end }) =>
+            requestAromeFrames({ ...options, startHour: start, endHour: end }),
+          ),
+        )
+      ).flat();
+
+      // La carpeta temporal és un número a l'atzar: si dos trams coincidissin,
+      // un hauria sobreescrit l'altre.
+      if (new Set(urls).size !== urls.length) {
+        throw new Error('Dos trams han rebut la mateixa carpeta temporal');
+      }
+
+      const referer = `https://www.meteociel.fr/modeles/aromezoom.php?mode=${options.mode}`;
+      return await mapLimit(urls, 12, (url) => fetchFrame(url, { referer }));
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  throw lastError;
+}
+
+async function generateEcmwfFrames({ mode, startHour, endHour, step = 3, runKey }) {
   if (!runKey) {
     throw new Error("No sé de quin run d'ECMWF he de generar l'animació");
   }
 
-  const frameUrl =
-    `${ECMWF_RUNS_URL}/${runKey}/` +
-    `ecmwf-${mode}-[${startHour}:${endHour}:${step}].png`;
-  const frames = Math.floor((endHour - startHour) / step) + 1;
-  let lastError;
-
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const gif = await buildGif({ frameUrl, frames, speed });
-
-      return {
-        ...gif,
-        frames,
-        frameUrl,
-        speed,
-        startHour,
-        endHour,
-      };
-    } catch (err) {
-      lastError = err;
-      if (attempt === 0) {
-        await sleep(1200);
-      }
-    }
+  // A partir de +144h Meteociel només publica una imatge cada 6h.
+  const hours = [];
+  for (let hour = startHour; hour <= endHour; hour += hour < 144 ? step : 6) {
+    hours.push(hour);
   }
 
-  throw lastError ?? new Error("No he pogut generar l'animació de Meteociel");
+  // Mentre es publica un run, les últimes hores encara poden faltar.
+  const frames = await mapLimit(hours, 12, (hour) =>
+    fetchFrame(`${ECMWF_RUNS_URL}/${runKey}/ecmwf-${mode}-${hour}.png?0`, {
+      referer: 'https://www.meteociel.fr/modeles/ecmwf_ctrl.php',
+      optional: true,
+    }),
+  );
+
+  return frames.filter(Boolean);
 }
 
-/**
- * Genera l'animació GIF de tota la sèrie amb Meteociel. AROME la crea amb
- * el generador de fotogrames; ECMWF/CEP ja té les imatges fixes al servidor.
- */
-export async function generateAnimation({
-  model: modelKey = 'arome',
-  mode,
-  startHour,
-  endHour,
-  runKey,
-  step,
-  width = 768,
-  height = 768,
-  zoom = 0,
-  x = 384,
-  y = 384,
-  city = 5000,
-  citySize = 8,
-  layer = '000',
-  speed = 5,
-}) {
+/** Retorna els fotogrames PNG de tota la sèrie, en ordre cronològic. */
+export async function generateAnimationFrames({ model: modelKey, ...options }) {
   const model = getModel(modelKey);
   if (!model) {
     throw new Error(`Model desconegut: ${modelKey}`);
   }
 
-  if (model.key === 'ecmwf') {
-    return generateEcmwfAnimation({
-      mode,
-      startHour,
-      endHour,
-      step: step ?? model.animation.step ?? 3,
-      runKey,
-      speed,
-    });
-  }
-
-  return generateAromeAnimation({
-    mode,
-    startHour,
-    endHour,
-    width,
-    height,
-    zoom,
-    x,
-    y,
-    city,
-    citySize,
-    layer,
-    speed,
-  });
+  return model.key === 'ecmwf'
+    ? generateEcmwfFrames(options)
+    : generateAromeFrames(options);
 }

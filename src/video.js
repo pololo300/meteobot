@@ -1,74 +1,86 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-const execFileAsync = promisify(execFile);
-const FFMPEG = process.env.FFMPEG_PATH?.trim() || 'ffmpeg';
+const ENCODE_TIMEOUT_MS = 60_000;
+
+function runFfmpeg(args, frames) {
+  // Es llegeix aquí i no en importar el mòdul, perquè el .env es carrega després.
+  const ffmpeg = process.env.FFMPEG_PATH?.trim() || 'ffmpeg';
+
+  return new Promise((resolve, reject) => {
+    const child = spawn(ffmpeg, args, {
+      stdio: ['pipe', 'ignore', 'pipe'],
+      timeout: ENCODE_TIMEOUT_MS,
+    });
+    let stderr = '';
+
+    child.stderr.on('data', (chunk) => {
+      stderr = (stderr + chunk).slice(-2000);
+    });
+    child.on('error', (err) => {
+      reject(
+        err.code === 'ENOENT'
+          ? new Error('No tinc ffmpeg instal·lat; no puc generar el vídeo.')
+          : err,
+      );
+    });
+    child.on('close', (code, signal) => {
+      if (code === 0) resolve();
+      else reject(new Error(`ffmpeg ha fallat (${signal ?? code}): ${stderr.trim()}`));
+    });
+
+    // Si ffmpeg es tanca abans d'hora, l'error útil és el de 'close'.
+    child.stdin.on('error', () => {});
+    child.stdin.end(Buffer.concat(frames));
+  });
+}
 
 /**
- * Converteix el GIF de Meteociel en un MP4 amb un fotograma per segon.
+ * Munta un MP4 amb una llista de fotogrames, tots amb la mateixa durada.
  *
- * El GIF de Meteociel reprodueix els 48 fotogrames en pocs segons, cosa que
- * fa molt difícil aturar-se en una hora concreta. El vídeo, en canvi, dura
- * 1 segon per fotograma: la barra de progrés de Telegram es converteix en
- * una línia de temps on cada segon és una hora de predicció.
+ * Cada fotograma és un fotograma clau (`-g 1`), així la barra de progrés de
+ * Telegram funciona com una línia de temps i es pot aturar a qualsevol punt.
+ * La pista d'àudio muda evita que Telegram tracti els vídeos curts sense so
+ * com si fossin GIF, que no tenen barra de progrés.
  *
- * `speed` ha de ser el mateix que s'ha fet servir per generar el GIF:
- * el retard de cada fotograma és 100 / speed centèsimes de segon, així que
- * multiplicar els PTS per `speed` deixa exactament 1 segon per fotograma.
+ * `frames` són PNG o, amb `raw: true`, píxels RGBA de `width` x `height`.
  */
-export async function gifToTimelineVideo(
-  gif,
-  { width = 768, height = 768, speed = 5 } = {},
+export async function framesToVideo(
+  frames,
+  { width, height, fps, raw = false },
 ) {
+  if (frames.length === 0) {
+    throw new Error('No hi ha cap fotograma per fer el vídeo');
+  }
+
   const dir = await mkdtemp(path.join(tmpdir(), 'meteobot-video-'));
 
   try {
-    const gifPath = path.join(dir, 'anim.gif');
     const mp4Path = path.join(dir, 'anim.mp4');
+    const input = raw
+      ? ['-f', 'rawvideo', '-pix_fmt', 'rgba', '-video_size', `${width}x${height}`]
+      : ['-f', 'image2pipe', '-c:v', 'png'];
 
-    await writeFile(gifPath, gif);
-
-    await execFileAsync(
-      FFMPEG,
+    await runFfmpeg(
       [
-        '-y',
-        '-hide_banner',
-        '-loglevel',
-        'error',
-        '-f',
-        'gif',
-        '-i',
-        gifPath,
-        '-vf',
-        `setpts=${speed}*PTS,scale=${width}:${height}:flags=lanczos`,
-        '-g',
-        '1',
-        '-movflags',
-        '+faststart',
-        '-pix_fmt',
-        'yuv420p',
+        '-y', '-hide_banner', '-loglevel', 'error',
+        ...input, '-framerate', String(fps), '-i', 'pipe:0',
+        '-f', 'lavfi', '-i', 'anullsrc=channel_layout=mono:sample_rate=44100',
+        '-map', '0:v', '-map', '1:a',
+        '-vf', `scale=${width}:${height}:flags=lanczos`,
+        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26',
+        '-g', '1', '-pix_fmt', 'yuv420p',
+        '-c:a', 'aac', '-b:a', '16k',
+        '-t', String(frames.length / fps),
+        '-movflags', '+faststart',
         mp4Path,
       ],
-      { timeout: 60_000 },
+      frames,
     );
 
-    const buffer = await readFile(mp4Path);
-
-    if (buffer.length < 1000) {
-      throw new Error('El vídeo generat és massa petit');
-    }
-
-    return buffer;
-  } catch (err) {
-    if (err?.code === 'ENOENT') {
-      throw new Error(
-        'No tinc ffmpeg instal·lat; no puc generar el vídeo amb la línia de temps.',
-      );
-    }
-    throw err;
+    return await readFile(mp4Path);
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => {});
   }

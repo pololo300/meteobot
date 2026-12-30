@@ -8,7 +8,7 @@
   "scripts": {
     "start": "node src/bot.js",
     "dev": "node --watch src/bot.js",
-    "check": "node --check src/bot.js && node --check src/meteociel.js && node --check src/models.js && node --check src/embalses.js && node --check src/icgc.js && node --check src/video.js"
+    "check": "node --check src/bot.js && node --check src/meteociel.js && node --check src/models.js && node --check src/embalses.js && node --check src/icgc.js && node --check src/video.js && node --check src/radar.js"
   },
   "engines": {
     "node": ">=20"

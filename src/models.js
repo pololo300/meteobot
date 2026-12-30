@@ -53,8 +53,7 @@ export const MODELS = {
     animation: {
       startHour: 1,
       endHour: 48,
-      frameGuidance: 'Un fotograma per hora.',
-      timelineGuidance: 'Cada segon és una hora de predicció.',
+      timelineGuidance: 'Cada segon són dues hores de predicció.',
     },
     pageUrlFor: (mode) =>
       `https://www.meteociel.fr/modeles/aromezoom.php?mode=${mode}`,
@@ -83,10 +82,8 @@ export const MODELS = {
       startHour: 3,
       endHour: 360,
       step: 3,
-      frameGuidance:
-        'Un fotograma cada 3h fins a +144h i cada 6h després.',
       timelineGuidance:
-        'Cada segon és un fotograma: pas de 3h fins a +144h i de 6h després.',
+        'Cada segon són dos fotogrames: pas de 3h fins a +144h i de 6h després.',
     },
     pageUrlFor: (mode, hour) =>
       `https://www.meteociel.fr/modeles/ecmwf_ctrl.php?ech=${hour}&mode=${mode}&carte=0`,
@@ -192,8 +189,7 @@ export function animationConfigFor(model, variableKey) {
       ...model.animation,
       startHour: 6,
       step: 6,
-      frameGuidance: 'Un fotograma cada 6h.',
-      timelineGuidance: 'Cada segon és un fotograma de 6h.',
+      timelineGuidance: 'Cada segon són dos fotogrames, un cada 6h.',
     };
   }
 

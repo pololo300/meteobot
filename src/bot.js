@@ -12,7 +12,7 @@ import {
 } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { Bot, InlineKeyboard, InputFile } from 'grammy';
-import { generateAnimation, generateMap, getRunInfo } from './meteociel.js';
+import { generateAnimationFrames, generateMap, getRunInfo } from './meteociel.js';
 import {
   MODELS,
   VARIABLES,
@@ -25,7 +25,14 @@ import {
   snapVariableHour,
   variableHours,
 } from './models.js';
-import { gifToTimelineVideo } from './video.js';
+import { framesToVideo } from './video.js';
+import {
+  RADAR_PAGE_URL,
+  RADAR_SIZE,
+  formatRadarTime,
+  getRadarFrames,
+  getRadarInfo,
+} from './radar.js';
 import { RESERVOIR_PAGE_URL, getReservoirCharts } from './embalses.js';
 import {
   INFOGRUIX_PAGE_URL,
@@ -115,10 +122,8 @@ const STATE_FILE = path.join(DATA_DIR, 'state.json');
 // Variables i botons
 // ---------------------------------------------------------------------------
 
-// 5 = 200 ms per fotograma al GIF (100 / 5 = 20 centèsimes).
-// El vídeo de línia de temps fa servir el mateix factor perquè cada
-// fotograma duri exactament 1 segon.
-const ANIMATION_SPEED = 5;
+// Fotogrames per segon dels vídeos (models i radar).
+const VIDEO_FPS = 2;
 
 const COMMAND_ALIASES = {
   pluja: 'pluja',
@@ -258,6 +263,8 @@ function mainKeyboard() {
   }
 
   keyboard
+    .text('📡 Radar', 'radar')
+    .row()
     .text('💧 Embassaments', 'embassaments')
     .text('📈 Gruix de neu', 'snow')
     .row();
@@ -332,8 +339,7 @@ function imageKeyboard(variable, selectedHour) {
 
   if (hours.length % 4 !== 0) keyboard.row();
   keyboard
-    .text('▶️ Play', `anim:${model.key}:${variable.key}`)
-    .text('🎚️ Cursor', `animvideo:${model.key}:${variable.key}`)
+    .text('🎬 Vídeo', `animvideo:${model.key}:${variable.key}`)
     .row()
     .text('⬅️ Variables', `m:${model.key}`)
     .url('🔗 Mapa', model.pageUrlFor(variable.mode, selectedHour));
@@ -341,28 +347,21 @@ function imageKeyboard(variable, selectedHour) {
   return keyboard;
 }
 
-function animationKeyboard(variable) {
-  const model = variable.model;
-  const startHour = animationConfigFor(model, variable.key).startHour;
-
-  return new InlineKeyboard()
-    .text('⬇️ Descarrega GIF', `animdoc:${model.key}:${variable.key}`)
-    .text('🎚️ Cursor', `animvideo:${model.key}:${variable.key}`)
-    .row()
-    .text('⬅️ Variables', `m:${model.key}`)
-    .url('🔗 Mapa', model.pageUrlFor(variable.mode, startHour));
-}
-
 function animationVideoKeyboard(variable) {
   const model = variable.model;
   const startHour = animationConfigFor(model, variable.key).startHour;
 
   return new InlineKeyboard()
-    .text('🔁 Bucle', `anim:${model.key}:${variable.key}`)
-    .text('⬇️ Descarrega GIF', `animdoc:${model.key}:${variable.key}`)
-    .row()
     .text('⬅️ Variables', `m:${model.key}`)
     .url('🔗 Mapa', model.pageUrlFor(variable.mode, startHour));
+}
+
+function radarKeyboard() {
+  return new InlineKeyboard()
+    .text('🔄 Actualitza', 'radar')
+    .url('🔗 Meteocat', RADAR_PAGE_URL)
+    .row()
+    .text('⬅️ Menú', 'menu');
 }
 
 function snowKeyboard(stations) {
@@ -408,7 +407,7 @@ function menuText() {
     '<b>MeteoBot</b>\n\n' +
     'Tria un model i després la variable que vulguis veure.\n\n' +
     '<i>AROME: +1h a +51h · ECMWF/CEP: +3h a +360h</i>\n\n' +
-    '<i>Dades: Meteociel / Météo-France i ECMWF, ICGC i embalses.net</i>'
+    '<i>Dades: Meteociel / Météo-France i ECMWF, Meteocat, ICGC i embalses.net</i>'
   );
 }
 
@@ -424,8 +423,8 @@ function modelText(chatId, modelKey) {
     "Tria una variable i t'enviaré la captura del model a l'hora per defecte " +
     `(<b>+${getDefaultHour(chatId, modelKey)}h</b>).\n\n` +
     `⏱️ ${model.hourRules}\n\n` +
-    "Un cop t'arribi la imatge, pots canviar l'hora o veure l'animació amb " +
-    '▶️ Play / 🎚️ Cursor.' +
+    "Un cop t'arribi la imatge, pots canviar l'hora o veure l'evolució amb " +
+    '🎬 Vídeo.' +
     capeNote
   );
 }
@@ -455,15 +454,15 @@ const HELP_TEXT =
   '/nuvols [hora] – núvols\n' +
   '/neu [hora] – neu acumulada\n' +
   '/cape [hora] – MUCAPE\n' +
+  '/radar – radar de pluja: última hora i predicció a 1h (Meteocat)\n' +
   '/embassaments – gràfics d\'aigua embalsada (embalses.net)\n' +
   '/gruix – gruix de neu observat (ICGC)\n' +
   '/mapa &lt;mode&gt; [hora] – mapa d\'un mode de Meteociel\n' +
   '/hora [arome|ecmwf] &lt;hora&gt; – canvia l\'hora per defecte\n' +
   '/id – mostra el teu ID de Telegram\n\n' +
   '<b>Animacions</b>\n' +
-  'Sota de cada mapa tens <b>▶️ Play</b> (GIF en bucle) i <b>🎚️ Cursor</b> ' +
-  '(vídeo amb barra de temps). També pots descarregar el GIF amb ' +
-  '<b>⬇️ Descarrega GIF</b>.\n' +
+  'Sota de cada mapa tens <b>🎬 Vídeo</b>: arrossega la barra de temps per ' +
+  'aturar-te a l\'hora que vulguis.\n' +
   'A ECMWF/CEP cada fotograma és de 3h fins a +144h i de 6h després.\n\n' +
   '<b>Exemples</b>\n' +
   '/pluja 6\n' +
@@ -472,7 +471,7 @@ const HELP_TEXT =
   '/mapa 125 12\n\n' +
   "Les comandes de variables són dreceres d'AROME. Per ECMWF/CEP, fes servir " +
   "els botons del menú. Les hores d'AROME van de 1 a 51; les d'ECMWF de 3 a 360.\n\n" +
-  '<i>Dades: Meteociel / Météo-France i ECMWF, embalses.net i ICGC. Bot no oficial.</i>';
+  '<i>Dades: Meteociel / Météo-France i ECMWF, Meteocat, embalses.net i ICGC. Bot no oficial.</i>';
 
 const RESERVOIR_CAPTIONS = {
   anual:
@@ -608,22 +607,7 @@ function buildCaption(variable, hour, runInfo) {
     `${variable.emoji} <b>${escapeHtml(variable.name)}</b> · +${hour}h`,
     formatRunLine(variable.model, runInfo),
     mapLink(variable, hour),
-    '<i>▶️ Play: bucle · 🎚️ Cursor: línia de temps</i>',
-  ].join('\n');
-}
-
-function animationCaption(variable, animation) {
-  const start = animation.startHour;
-  const end = animation.endHour;
-  const config = animationConfigFor(variable.model, variable.key);
-
-  return [
-    `🎞️ <b>Animació · ${escapeHtml(variable.name)}</b>`,
-    `<i>+${start}h a +${end}h · bucle automàtic</i>`,
-    formatRunLine(variable.model, animation.runInfo),
-    `<i>${config.frameGuidance}</i>`,
-    '<i>Per aturar-te en un instant, prem 🎚️ Cursor o descarrega el GIF.</i>',
-    mapLink(variable, start),
+    '<i>🎬 Vídeo: evolució amb línia de temps</i>',
   ].join('\n');
 }
 
@@ -641,14 +625,18 @@ function animationVideoCaption(variable, animation) {
   ].join('\n');
 }
 
-function animationDocumentCaption(variable, animation) {
-  const start = animation.startHour;
-  const end = animation.endHour;
+function radarCaption(info) {
+  const { date, hour } = formatRadarTime(info.last);
+  const end = info.instants.at(-1);
 
-  return (
-    `⬇️ <b>GIF · ${escapeHtml(variable.name)}</b>\n` +
-    `<i>Animació +${start}h a +${end}h, fitxer original.</i>`
-  );
+  return [
+    '📡 <b>Radar de precipitació · Catalunya</b>',
+    `<i>Última imatge: ${date} a les ${hour}</i>`,
+    end.forecast
+      ? `<i>Última hora observada i predicció fins a les ${formatRadarTime(end.time).hour}</i>`
+      : '<i>Última hora observada (ara no hi ha predicció)</i>',
+    `<a href="${RADAR_PAGE_URL}">Servei Meteorològic de Catalunya</a>`,
+  ].join('\n');
 }
 
 async function editOrIgnore(ctx, text, keyboard) {
@@ -769,7 +757,7 @@ function animationKey(variable, runKey, endHour) {
     variable.mode,
     config.startHour,
     endHour,
-    ANIMATION_SPEED,
+    `${VIDEO_FPS}fps`,
     animationViewKey(model),
     runKey ?? 'latest',
   ].join('_');
@@ -785,86 +773,39 @@ async function ensureAnimation(variable) {
     runInfo.maxHour ?? config.endHour,
   );
   const key = animationKey(variable, runInfo.runKey, endHour);
-  const gifFile = path.join(CACHE_DIR, `${key}.gif`);
+  const mp4File = path.join(CACHE_DIR, `${key}.mp4`);
 
-  let gif = await readCached(gifFile);
-  const fromCache = Boolean(gif);
+  let mp4 = await readCached(mp4File);
+  const fromCache = Boolean(mp4);
 
-  if (!gif) {
-    gif = await enqueue(async () => {
-      // Potser una altra petició l'ha generada mentre esperàvem.
-      const generatedMeanwhile = await readCached(gifFile);
+  if (!mp4) {
+    mp4 = await enqueue(async () => {
+      // Potser una altra petició l'ha generat mentre esperàvem.
+      const generatedMeanwhile = await readCached(mp4File);
       if (generatedMeanwhile) return generatedMeanwhile;
 
-      const animation = await generateAnimation({
+      const frames = await generateAnimationFrames({
+        ...VIEW,
         model: model.key,
         mode: variable.mode,
         startHour,
         endHour,
         step: config.step,
         runKey: runInfo.runKey,
-        speed: ANIMATION_SPEED,
-        ...VIEW,
+      });
+      const video = await framesToVideo(frames, {
+        width: model.imageWidth,
+        height: model.imageHeight,
+        fps: VIDEO_FPS,
       });
 
       await mkdir(CACHE_DIR, { recursive: true });
-      await writeFile(gifFile, animation.buffer);
-      return animation.buffer;
+      await writeFile(mp4File, video);
+      return video;
     });
   }
 
-  return { gif, gifFile, key, runInfo, fromCache, startHour, endHour };
-}
-
-async function ensureAnimationVideo(variable, animation) {
-  const model = variable.model;
-  const mp4File = path.join(CACHE_DIR, `${animation.key}.mp4`);
-  let mp4 = await readCached(mp4File);
-
-  if (!mp4) {
-    mp4 = await gifToTimelineVideo(animation.gif, {
-      width: model.imageWidth,
-      height: model.imageHeight,
-      speed: ANIMATION_SPEED,
-    });
-
-    await mkdir(CACHE_DIR, { recursive: true });
-    await writeFile(mp4File, mp4);
-  }
-
-  return mp4;
-}
-
-async function sendAnimation(ctx, variable) {
-  const model = variable.model;
-
-  try {
-    await ctx.replyWithChatAction('upload_video');
-  } catch {
-    // Si el xat no ho permet, seguim igualment.
-  }
-
-  const animation = await ensureAnimation(variable);
-
-  console.log(
-    `[${new Date().toISOString()}] xat=${ctx.chat?.id} usuari=${ctx.from?.id} ` +
-      `animacio model=${model.key} mode=${variable.mode} ` +
-      `${animation.fromCache ? 'cau' : 'generada'}`,
-  );
-
-  await ctx.replyWithAnimation(
-    new InputFile(
-      animation.gif,
-      `${model.key}-${variable.mode}-${animation.startHour}-${animation.endHour}h.gif`,
-    ),
-    {
-      caption: animationCaption(variable, animation),
-      parse_mode: 'HTML',
-      reply_markup: animationKeyboard(variable),
-      width: model.imageWidth,
-      height: model.imageHeight,
-    },
-  );
+  return { mp4, runInfo, fromCache, startHour, endHour };
 }
 
 async function sendAnimationVideo(ctx, variable) {
@@ -877,16 +818,16 @@ async function sendAnimationVideo(ctx, variable) {
   }
 
   const animation = await ensureAnimation(variable);
-  const mp4 = await ensureAnimationVideo(variable, animation);
 
   console.log(
     `[${new Date().toISOString()}] xat=${ctx.chat?.id} usuari=${ctx.from?.id} ` +
-      `animacio-video model=${model.key} mode=${variable.mode}`,
+      `animacio-video model=${model.key} mode=${variable.mode} ` +
+      `${animation.fromCache ? 'cau' : 'generada'}`,
   );
 
   await ctx.replyWithVideo(
     new InputFile(
-      mp4,
+      animation.mp4,
       `${model.key}-${variable.mode}-${animation.startHour}-${animation.endHour}h.mp4`,
     ),
     {
@@ -900,26 +841,63 @@ async function sendAnimationVideo(ctx, variable) {
   );
 }
 
-async function sendAnimationDocument(ctx, variable) {
-  const model = variable.model;
-  const animation = await ensureAnimation(variable);
+// Generació del radar en curs, perquè dues peticions alhora la comparteixin.
+let radarJob = null;
 
-  console.log(
-    `[${new Date().toISOString()}] xat=${ctx.chat?.id} usuari=${ctx.from?.id} ` +
-      `animacio-gif model=${model.key} mode=${variable.mode}`,
-  );
+async function ensureRadar() {
+  const info = await getRadarInfo();
+  const file = path.join(CACHE_DIR, `${info.key}.mp4`);
 
-  await ctx.replyWithDocument(
-    new InputFile(
-      animation.gif,
-      `${model.key}-${variable.mode}-${animation.startHour}-${animation.endHour}h.gif`,
-    ),
-    {
-      caption: animationDocumentCaption(variable, animation),
+  // El nom inclou l'hora de la imatge: una de nova sempre es torna a generar.
+  const cached = await readCached(file);
+  if (cached) return { mp4: cached, info, fromCache: true };
+
+  if (radarJob?.key !== info.key) {
+    const job = { key: info.key };
+    job.promise = (async () => {
+      const mp4 = await framesToVideo(await getRadarFrames(info), {
+        width: RADAR_SIZE,
+        height: RADAR_SIZE,
+        fps: VIDEO_FPS,
+        raw: true,
+      });
+      await mkdir(CACHE_DIR, { recursive: true });
+      await writeFile(file, mp4);
+      return mp4;
+    })().finally(() => {
+      if (radarJob === job) radarJob = null;
+    });
+    radarJob = job;
+  }
+
+  return { mp4: await radarJob.promise, info, fromCache: false };
+}
+
+async function sendRadar(ctx) {
+  await ctx.replyWithChatAction('upload_video').catch(() => {});
+
+  try {
+    const { mp4, info, fromCache } = await ensureRadar();
+
+    console.log(
+      `[${new Date().toISOString()}] xat=${ctx.chat?.id} usuari=${ctx.from?.id} ` +
+        `radar ${fromCache ? 'cau' : 'generat'}`,
+    );
+
+    await ctx.replyWithVideo(new InputFile(mp4, 'radar-catalunya.mp4'), {
+      caption: radarCaption(info),
       parse_mode: 'HTML',
-      reply_markup: animationVideoKeyboard(variable),
-    },
-  );
+      reply_markup: radarKeyboard(),
+      width: RADAR_SIZE,
+      height: RADAR_SIZE,
+      supports_streaming: true,
+    });
+  } catch (err) {
+    console.error('No he pogut enviar el radar:', err);
+    await ctx
+      .reply('No he pogut obtenir el radar. Torna-ho a provar d\'aquí a un moment.')
+      .catch(() => {});
+  }
 }
 
 async function sendReservoirCharts(ctx) {
@@ -1130,6 +1108,8 @@ bot.command('hora', async (ctx) => {
   await ctx.reply(`Hora per defecte de ${model.shortName}: +${hour}h.`);
 });
 
+bot.command('radar', sendRadar);
+
 bot.command(['embassaments', 'embalses'], sendReservoirCharts);
 
 bot.command(['gruix', 'infogruix'], async (ctx) => {
@@ -1232,6 +1212,12 @@ bot.on('callback_query:data', async (ctx) => {
     return;
   }
 
+  if (kind === 'radar') {
+    await ctx.answerCallbackQuery({ text: 'Carregant el radar...' }).catch(() => {});
+    await sendRadar(ctx);
+    return;
+  }
+
   if (kind === 'embassaments') {
     await ctx.answerCallbackQuery().catch(() => {});
     await sendReservoirCharts(ctx);
@@ -1259,6 +1245,8 @@ bot.on('callback_query:data', async (ctx) => {
     return;
   }
 
+  // 'anim' i 'animdoc' eren els botons de GIF: els missatges antics encara els
+  // tenen, i ara envien el vídeo.
   if (kind === 'anim' || kind === 'animvideo' || kind === 'animdoc') {
     const variable = resolveVariable(second, first);
 
@@ -1267,23 +1255,10 @@ bot.on('callback_query:data', async (ctx) => {
       return;
     }
 
-    const toast =
-      kind === 'animvideo'
-        ? 'Generant el vídeo amb la línia de temps...'
-        : kind === 'animdoc'
-          ? 'Preparant el GIF...'
-          : 'Generant l\'animació...';
-
-    await ctx.answerCallbackQuery({ text: toast }).catch(() => {});
+    await ctx.answerCallbackQuery({ text: 'Generant el vídeo...' }).catch(() => {});
 
     try {
-      if (kind === 'anim') {
-        await sendAnimation(ctx, variable);
-      } else if (kind === 'animvideo') {
-        await sendAnimationVideo(ctx, variable);
-      } else {
-        await sendAnimationDocument(ctx, variable);
-      }
+      await sendAnimationVideo(ctx, variable);
     } catch (err) {
       console.error(
         `No he pogut generar l'animació de ${variable.model.key}/${variable.key}:`,
@@ -1399,6 +1374,7 @@ async function main() {
       { command: 'nuvols', description: 'Núvols (AROME)' },
       { command: 'neu', description: 'Neu acumulada (AROME)' },
       { command: 'cape', description: 'MUCAPE (AROME)' },
+      { command: 'radar', description: 'Radar de pluja (Meteocat)' },
       { command: 'embassaments', description: 'Aigua embalsada a Catalunya' },
       { command: 'gruix', description: 'Gruix de neu observat (ICGC)' },
       { command: 'mapa', description: 'Mapa d\'un mode d\'AROME' },

@@ -2,8 +2,8 @@
 
 Bot de Telegram que envia captures dels models **AROME 1.3 km** i
 **ECMWF/CEP 9 km** de Meteociel (`meteociel.fr/modeles/aromezoom.php` i
-`meteociel.fr/modeles/ecmwf_ctrl.php`), animacions GIF, vídeos amb línia de
-temps i gràfics de neu i d'aigua embalsada.
+`meteociel.fr/modeles/ecmwf_ctrl.php`), vídeos amb línia de temps, el
+radar de pluja del Meteocat i gràfics de neu i d'aigua embalsada.
 
 El menú principal et deixa triar el model. En prémer un model surten les
 variables disponibles: pluja, temperatura, vent, núvols, neu i, a AROME, CAPE.
@@ -15,7 +15,7 @@ que acompanyen la imatge.
 ## Requisits
 
 - Node.js 20 o superior.
-- `ffmpeg` per generar el vídeo amb la línia de temps (el GIF no el necessita).
+- `ffmpeg` (amb `libx264`) per generar els vídeos.
 - Un token de bot de Telegram. Es crea parlant amb
   [@BotFather](https://t.me/BotFather): `/newbot` → nom → usuari → token.
 
@@ -51,6 +51,7 @@ entre reinicis.
 | `/nuvols [hora]` | Núvols d'AROME |
 | `/neu [hora]` | Neu acumulada d'AROME |
 | `/cape [hora]` | MUCAPE d'AROME |
+| `/radar` | Vídeo del radar de pluja del Meteocat |
 | `/embassaments` | Gràfics d'aigua embalsada de les Conques Internes |
 | `/gruix` | Gràfics de gruix de neu de l'ICGC |
 | `/mapa <mode> [hora]` | Qualsevol mode d'AROME de Meteociel (0-199) |
@@ -84,21 +85,22 @@ bot envia el gràfic d'evolució de la temporada actual amb el gruix mesurat i e
 percentils 10, 30, 50, 70 i 90 %. Les dades s'actualitzen de dilluns a dissabte
 a les 11:00.
 
-## Animacions
+## Vídeos
 
-A sota de cada mapa hi ha aquests botons:
+A sota de cada mapa hi ha el botó **🎬 Vídeo**, que envia un MP4 amb la barra de
+progrés de Telegram com a línia de temps. A AROME va de +1h a +48h; a ECMWF/CEP,
+de +3h a +360h (cada 3h fins a +144h i cada 6h després; les ratxes de vent, cada
+6h). Es reprodueix a 2 fotogrames per segon (`VIDEO_FPS` a `src/bot.js`).
 
-- **▶️ Play**: envia un GIF en bucle. A AROME va de +1h a +48h; a ECMWF/CEP,
-  de +3h a +360h (cada 3h fins a +144h i cada 6h després; les ratxes de vent,
-  cada 6h).
-- **🎚️ Cursor**: envia un MP4 amb la barra de progrés de Telegram. A AROME
-  cada segon de vídeo és una hora de predicció; a ECMWF/CEP cada segon és un
-  fotograma (3h fins a +144h i 6h després; les ratxes de vent, cada 6h).
-- **⬇️ Descarrega GIF**: envia el GIF com a fitxer per guardar-lo.
+El bot baixa els fotogrames de Meteociel en paral·lel i munta el vídeo amb
+`ffmpeg`. La primera vegada triga uns segons; després es reutilitza la cau.
 
-El GIF el genera el servei d'animacions de Meteociel. El MP4 es converteix amb
-`ffmpeg` perquè la barra de progrés del reproductor de Telegram faci de línia de
-temps. La primera vegada triga uns segons; després es reutilitza la cau.
+## Radar
+
+`/radar` (o **📡 Radar** al menú) envia un vídeo amb l'última hora observada pel
+[radar del Meteocat](https://www.meteo.cat/observacions/radar) i la predicció a
+una hora vista, amb un fotograma cada 6 minuts. La capçalera és blava a les
+observacions i taronja a la predicció.
 
 ## Restringir l'accés
 
@@ -132,7 +134,7 @@ Totes les opcions són al `.env`:
   `384,384`. El visor de Meteociel fa servir aquestes coordenades. ECMWF/CEP no
   admet zoom: sempre envia el mapa d'Europa sencer.
 - `CACHE_MINUTES`: minuts que es reutilitza una imatge (per defecte `10`).
-- `CACHE_RETAIN_DAYS`: dies que es guarden les imatges, GIF i vídeos vells a
+- `CACHE_RETAIN_DAYS`: dies que es guarden les imatges i vídeos vells a
   `cache/`.
 - `FFMPEG_PATH`: opcional, si `ffmpeg` no és al `PATH`.
 
@@ -142,10 +144,10 @@ Totes les opcions són al `.env`:
   animacions del visor. Les d'ECMWF/CEP són mapes fixes d'Europa que es
   descarreguen del run corresponent. El bot les guarda en cau per no repetir
   peticions innecessàries.
-- Les animacions també es guarden a `cache/`; `CACHE_RETAIN_DAYS` les esborra
-  quan són velles.
-- Les dades són de Meteociel / Météo-France i ECMWF, embalses.net i ICGC.
+- Els vídeos també es guarden a `cache/`; `CACHE_RETAIN_DAYS` els esborra
+  quan són vells.
+- Les dades són de Meteociel / Météo-France i ECMWF, Meteocat, embalses.net i ICGC.
   Aquest bot no és oficial.
 - Si Meteociel canvia el visor o el generador d'imatges, pot caldre ajustar
   `src/meteociel.js`. Els models i les variables són a `src/models.js`. Els
-  gràfics de neu són a `src/icgc.js` i els d'embassaments a `src/embalses.js`.
+  gràfics de neu són a `src/icgc.js`, el radar a `src/radar.js` i els d'embassaments a `src/embalses.js`.
