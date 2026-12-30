@@ -37,8 +37,9 @@ pm2 start src/bot.js --name meteobot
 pm2 save
 ```
 
-El servidor ja té `pm2-pol.service` actiu, així que `pm2 save` conserva el bot
-entre reinicis.
+Perquè el bot torni a arrencar després de reiniciar el servidor, executa
+`pm2 startup` una sola vegada, segueix les instruccions que mostra i torna a fer
+`pm2 save`.
 
 ## Comandes
 
