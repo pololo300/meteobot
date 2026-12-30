@@ -22,7 +22,7 @@ que acompanyen la imatge.
 ## Posada en marxa
 
 ```bash
-cd /home/pol/code/meteobot
+cd meteobot
 npm install
 cp .env.example .env
 # Edita .env i posa-hi BOT_TOKEN
@@ -32,7 +32,7 @@ npm start
 Per deixar-lo corrent en segon pla amb pm2:
 
 ```bash
-cd /home/pol/code/meteobot
+cd meteobot
 pm2 start src/bot.js --name meteobot
 pm2 save
 ```
